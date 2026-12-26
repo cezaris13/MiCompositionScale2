@@ -13,7 +13,7 @@ mod tests {
         let response = test_response(StatusCode::OK, response_body);
 
         let sut = HttpRequestHandler::new();
-        let result = sut.handle_http_request(Ok(response));
+        let result = sut.handle_http_request(Ok(response)).await;
 
         assert!(result.is_ok());
         assert_eq!(result.unwrap().text().await.unwrap(), response_body);
@@ -25,7 +25,7 @@ mod tests {
         let response = test_response(StatusCode::CREATED, response_body);
 
         let sut = HttpRequestHandler::new();
-        let result = sut.handle_http_request(Ok(response));
+        let result = sut.handle_http_request(Ok(response)).await;
 
         assert!(result.is_ok());
         assert_eq!(result.unwrap().text().await.unwrap(), response_body);
@@ -37,13 +37,13 @@ mod tests {
         let response_body = "Error response";
         let response = test_response(StatusCode::BAD_REQUEST, response_body);
 
-        let result = handler.handle_http_request(Ok(response));
+        let result = handler.handle_http_request(Ok(response)).await;
 
         assert!(result.is_err());
         match result {
             Err(CliError::Error(ref error)) => assert_eq!(
                 error,
-                "Failed to get data from the request: status code 400 Bad Request"
+                "Failed to get data from the request: status code 400 Bad Request: Error response"
             ),
             _ => assert!(
                 false,
@@ -52,12 +52,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn handle_http_request_err_response() {
+    #[tokio::test]
+    async fn handle_http_request_err_response() {
         let response = test_response(StatusCode::BAD_REQUEST, "response body").error_for_status();
 
         let sut = HttpRequestHandler::new();
-        let result = sut.handle_http_request(response);
+        let result = sut.handle_http_request(response).await;
 
         assert!(result.is_err());
         match result {

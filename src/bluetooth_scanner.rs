@@ -94,7 +94,7 @@ impl<'a> IBluetoothScanner for BluetoothScanner<'a> {
                 let processed_packet = PacketData::from(data);
                 if processed_packet.is_stabilized && !processed_packet.is_weight_removed {
                     self.packet_data_processor
-                        .update_fitbit_weight_data(processed_packet)
+                        .update_weight_data(processed_packet)
                         .await;
                 }
             }

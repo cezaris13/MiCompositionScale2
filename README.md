@@ -1,4 +1,6 @@
-Get Xiaomi Mi Composition Scale 2 weight, body fat and publish it to fitbit via FitbitApi.
+Get Xiaomi Mi Composition Scale 2 weight, body fat and publish it to Fitbit / Google Health via the [Google Health API](https://developers.google.com/health).
+
+The legacy Fitbit Web API was turned off on 2 November 2026; this version uses its replacement.
 
 ## Requirements
 
@@ -11,15 +13,32 @@ Get Xiaomi Mi Composition Scale 2 weight, body fat and publish it to fitbit via 
 sudo make install
 
 ```
-## FitbitAPI credentials
+## Google Health API credentials
 
-To use this program, you must have a few things:
-1. A valid [Fitbit account](https://www.fitbit.com/signup)
-2. A [registered web application](https://dev.fitbit.com/apps/new)
-  - To access the most personal information, set the `OAuth 2.0 Application Type` to `Personal`
-  - The `Redirect Url` should be http://localhost:8080
-3. The OAuth2 `CLIENT_ID` and `CLIENT_SECRET` of [your app found here](https://dev.fitbit.com/apps)
-4. Copy the  `CLIENT_ID` and  `CLIENT_SECRET` to `variables.json`
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Google Health API**.
+2. Configure the OAuth consent screen (user type *External*) and add your Google account as a test user.
+   Add the scopes `googlehealth.health_metrics_and_measurements.readonly`, `googlehealth.health_metrics_and_measurements.writeonly` and `googlehealth.profile.readonly`.
+   Don't add other APIs' scopes to the same sign-in: the Google Health API refuses tokens that carry them.
+3. Create an OAuth client ID of type **Desktop app**. The program listens on `http://localhost:8080` for the redirect, so sign in from a browser on the same machine.
+4. Copy the client ID and secret to `client_id` and `client_secret` in `variables.json`.
+
+While the consent screen is in *Testing*, Google expires refresh tokens after 7 days, so the program would ask you to sign in again every week.
+Publish the app (*In production*) to avoid that; an unverified app for your own account only shows a warning on sign-in.
+
+## Profile
+
+The body-fat formula needs sex, age and height.
+Age comes from your Google Health profile and height from the newest height entry in Google Health; the API doesn't expose sex, so set `gender` (`MALE` or `FEMALE`) in `variables.json`.
+Without an age or height, weight is still published and body fat is skipped.
+
+The previous weight used for the ±3 kg sanity check is the newest weight in Google Health; with none yet, the first measurement is published without the check.
+
+The Google account you sign in with must be linked to Google Health (Fitbit); otherwise the API answers `The account is not linked to Google Health` — link it at https://fitbit.google.com/auth/signup.
+
+## Upgrading from the Fitbit version
+
+Fitbit tokens don't work with Google. Add `gender` to `variables.json` and replace the client ID and secret; on the next start the program sees the old `auth_token.json` and opens the Google sign-in.
+It does the same when a newer version needs a permission your current sign-in lacks.
 
 ## Usage
 

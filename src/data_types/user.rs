@@ -1,18 +1,11 @@
-use crate::data_types::gender::Gender;
-
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct User {
-    pub user: UserData,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UserData {
-    pub gender: Gender,
-    pub age: i8,
-    pub height: f32,
-    pub weight: f32,
-    #[serde(rename = "timezone")]
-    pub time_zone: String,
+    /// From the Google Health profile, if set.
+    pub age: Option<i8>,
+    /// Newest height in Google Health (cm), if any.
+    pub height: Option<f32>,
+    /// Newest weight in Google Health (kg), if any.
+    pub weight: Option<f32>,
 }

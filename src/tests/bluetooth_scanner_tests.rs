@@ -26,7 +26,7 @@ mod tests {
 
         let mut mock_packet_processor = MockIPacketDataProcessor::new();
         mock_packet_processor
-            .expect_update_fitbit_weight_data()
+            .expect_update_weight_data()
             .returning(|_| {});
 
         let mut previous_packet = vec![];

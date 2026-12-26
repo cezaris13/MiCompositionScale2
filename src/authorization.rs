@@ -1,28 +1,26 @@
 use crate::cli_error::CliError;
-use crate::data_types::token::{Payload, Token};
+use crate::data_types::token::{RefreshResponse, Token};
 use crate::http_request_handler::IHttpRequestHandler;
 use crate::utils::IUtils;
 use std::borrow::Cow;
 
 use async_trait::async_trait;
-use base64::{prelude::BASE64_STANDARD, Engine};
 use basic::{BasicErrorResponseType, BasicTokenType};
-use jsonwebtokens::raw::{self, decode_json_token_slice, TokenSlices};
-use log::{error, info};
+use log::{error, info, warn};
 use mockall::{automock, predicate::*};
 use oauth2::basic::BasicClient;
 use oauth2::reqwest::async_http_client;
 use oauth2::url::Url;
 use oauth2::{
-    basic, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields,
-    RevocationErrorResponseType, Scope, StandardErrorResponse, StandardRevocableToken,
-    StandardTokenIntrospectionResponse, StandardTokenResponse, TokenResponse, TokenUrl,
+    basic, AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
+    EmptyExtraTokenFields, RedirectUrl, RequestTokenError, RevocationErrorResponseType, Scope,
+    StandardErrorResponse, StandardRevocableToken, StandardTokenIntrospectionResponse,
+    StandardTokenResponse, TokenResponse, TokenUrl,
 };
-use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Client;
-use serde_json::{from_str, from_value};
+use serde_json::from_str;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,6 +39,63 @@ type OAuth2Client = oauth2::Client<
 mod tests;
 
 const TOKEN_FILE: &str = "auth_token.json";
+const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const REDIRECT_URL: &str = "http://localhost:8080";
+pub const SCOPES: [&str; 3] = [
+    "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
+    "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.writeonly",
+    // Age, for the body-fat formula.
+    "https://www.googleapis.com/auth/googlehealth.profile.readonly",
+];
+
+/// The token has exactly the scopes this version asks for. An extra scope matters too:
+/// the Google Health API refuses tokens that also carry, e.g., the People API's gender scope.
+pub fn has_required_scopes(token: &Token) -> bool {
+    token.scopes.len() == SCOPES.len()
+        && SCOPES
+            .iter()
+            .all(|scope| token.scopes.iter().any(|granted| granted == scope))
+}
+
+fn split_scopes(scope: &str) -> Vec<String> {
+    scope.split_whitespace().map(String::from).collect()
+}
+/// Refresh this long before the access token actually expires.
+const EXPIRY_MARGIN_SECONDS: u64 = 60;
+
+fn now_seconds() -> Result<u64, CliError> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+const WAITING_MESSAGE: &str = "Waiting for the Google sign-in redirect.";
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    message: &str,
+) -> Result<(), CliError> {
+    let response = format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{message}",
+        message.len()
+    );
+    stream.write_all(response.as_bytes())?;
+    Ok(())
+}
+
+/// Verify that the state we generated matches the one the server sent us.
+fn check_state(
+    code: AuthorizationCode,
+    state: &CsrfToken,
+    expected: &CsrfToken,
+) -> Result<AuthorizationCode, CliError> {
+    if state.secret() != expected.secret() {
+        return Err(CliError::Error(String::from(
+            "CSRF state mismatch. Malicious actor?",
+        )));
+    }
+    Ok(code)
+}
 
 pub struct Authorization<'a> {
     utils: &'a dyn IUtils,
@@ -71,7 +126,7 @@ pub trait IAuthorization: Sync {
     fn read_auth_token(&self) -> Result<Token, CliError>;
     async fn get_access_token(&self) -> Result<String, CliError>;
     async fn refresh_access_token(&self) -> Result<String, CliError>;
-    fn is_access_token_expired(&self, access_token: &String) -> Result<bool, CliError>;
+    fn is_access_token_expired(&self, token: &Token) -> Result<bool, CliError>;
     async fn get_token(&self, client_id: String, client_secret: String) -> Result<Token, CliError>;
     fn get_url_from_stream(&self, stream: &TcpStream) -> Result<Url, CliError>;
     fn get_key_value_from_url(&self, url: &Url, key_parameter: &str) -> Result<String, CliError>;
@@ -126,76 +181,80 @@ impl<'a> IAuthorization for Authorization<'a> {
     }
 
     async fn get_access_token(&self) -> Result<String, CliError> {
-        let access_token = self.read_auth_token()?.access_token;
+        let token = self.read_auth_token()?;
 
-        if self.is_access_token_expired(&access_token)? {
+        if self.is_access_token_expired(&token)? {
             return self.refresh_access_token().await;
         }
 
-        Ok(access_token)
+        Ok(token.access_token)
     }
 
     async fn refresh_access_token(&self) -> Result<String, CliError> {
-        let refresh_token: String = self.read_auth_token()?.refresh_token;
-        let client_id: String = self.utils.read_configuration_file()?.client_id;
-        let client_secret: String = self.utils.read_configuration_file()?.client_secret;
+        let old_token = self.read_auth_token()?;
+        let config = self.utils.read_configuration_file()?;
 
-        let encoded_client_data = BASE64_STANDARD.encode(client_id + ":" + &client_secret);
         let params = [
-            ("refresh_token", refresh_token),
+            ("client_id", config.client_id),
+            ("client_secret", config.client_secret),
+            ("refresh_token", old_token.refresh_token.clone()),
             ("grant_type", String::from("refresh_token")),
         ];
-        let url: Url = Url::parse_with_params("https://api.fitbit.com/oauth2/token", &params)?;
+
+        let response = self.http_client.post(TOKEN_URL).form(&params).send().await;
 
         let response = self
-            .http_client
-            .post(url)
-            .header(AUTHORIZATION, format!("Basic {encoded_client_data}"))
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(CONTENT_LENGTH, 0)
-            .send()
-            .await;
-
-        let response = self.http_request_handler.handle_http_request(response)?;
+            .http_request_handler
+            .handle_http_request(response)
+            .await?;
 
         let response_body: String = self
             .http_request_handler
             .get_response_body(response)
             .await?;
-        let token_data: Token = from_str(response_body.as_str())?;
-        self.write_auth_token(token_data.clone())?;
+        let refreshed: RefreshResponse = from_str(response_body.as_str())?;
+        let token = Token {
+            access_token: refreshed.access_token,
+            refresh_token: refreshed.refresh_token.unwrap_or(old_token.refresh_token),
+            expires_at: now_seconds()? + refreshed.expires_in,
+            scopes: refreshed
+                .scope
+                .as_deref()
+                .map_or(old_token.scopes, split_scopes),
+        };
+        self.write_auth_token(token.clone())?;
 
-        Ok(token_data.access_token)
+        Ok(token.access_token)
     }
 
-    fn is_access_token_expired(&self, access_token: &String) -> Result<bool, CliError> {
-        let TokenSlices { claims, .. } = raw::split_token(access_token)?;
-        let raw_claim = decode_json_token_slice(claims)?;
-        let final_claim: Payload = from_value(raw_claim.clone())?;
-
-        let current_time_since_unix = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        Ok(current_time_since_unix > final_claim.exp)
+    fn is_access_token_expired(&self, token: &Token) -> Result<bool, CliError> {
+        Ok(now_seconds()? + EXPIRY_MARGIN_SECONDS >= token.expires_at)
     }
 
-    /// Get a token via the OAuth 2.0 Implicit Grant Flow
+    /// Get a token via the OAuth 2.0 authorization code flow, with a loopback redirect.
     async fn get_token(&self, client_id: String, client_secret: String) -> Result<Token, CliError> {
         let client = BasicClient::new(
             ClientId::new(client_id),
             Some(ClientSecret::new(client_secret)),
-            AuthUrl::new("https://www.fitbit.com/oauth2/authorize".to_string())?,
-            Some(TokenUrl::new(
-                "https://api.fitbit.com/oauth2/token".to_string(),
-            )?),
-        );
+            AuthUrl::new(AUTH_URL.to_string())?,
+            Some(TokenUrl::new(TOKEN_URL.to_string())?),
+        )
+        .set_auth_type(AuthType::RequestBody)
+        .set_redirect_uri(RedirectUrl::new(REDIRECT_URL.to_string())?);
 
         // Generate the authorization URL to which we'll redirect the user.
+        // access_type=offline and prompt=consent make Google return a refresh token.
         let (authorize_url, csrf_state) = client
             .authorize_url(CsrfToken::new_random)
-            .add_scope(Scope::new("profile".to_string()))
-            .add_scope(Scope::new("weight".to_string()))
+            .add_scopes(SCOPES.map(|scope| Scope::new(scope.to_string())))
+            .add_extra_param("access_type", "offline")
+            .add_extra_param("prompt", "consent")
             .url();
 
-        opener::open(authorize_url.to_string())?;
+        println!("Sign in with Google: {authorize_url}");
+        if let Err(error) = opener::open(authorize_url.to_string()) {
+            warn!("Could not open a browser ({error}); open the URL above yourself.");
+        }
 
         let code = self.get_code_from_tcp_listener(csrf_state)?;
 
@@ -242,43 +301,49 @@ impl<'a> IAuthorization for Authorization<'a> {
         &self,
         csrf_state: CsrfToken,
     ) -> Result<AuthorizationCode, CliError> {
-        let listener = TcpListener::bind("127.0.0.1:8080")?;
-        let mut code: Option<AuthorizationCode> = None;
+        let listener = match TcpListener::bind("127.0.0.1:8080") {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {
+                return Err(CliError::Error(String::from(
+                    "Port 8080 is in use by another program; stop it and run again.",
+                )))
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         for stream in listener.incoming() {
-            if let Ok(mut stream) = stream {
-                let url = self.get_url_from_stream(&stream)?;
+            let mut stream = stream?;
+            // Port-forwarding probes and browser preconnects send nothing: keep waiting.
+            let Ok(url) = self.get_url_from_stream(&stream) else {
+                continue;
+            };
 
-                let value = self.get_key_value_from_url(&url, "code")?;
-                code = Some(AuthorizationCode::new(value));
-
-                let value = self.get_key_value_from_url(&url, "state")?;
-                let state = CsrfToken::new(value);
-
-                let message = "Token has been retrieved. You may close the tab.";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}",
-                    message.len(),
-                    message
-                );
-                stream.write_all(response.as_bytes())?;
-
-                // Verify that the state we generated matches the one the server sent us.
-                if csrf_state.secret() != state.secret() {
-                    return Err(CliError::Error(String::from(
-                        "CSRF state mismatch. Malicious actor?",
-                    )));
-                }
-
-                break;
+            if let Ok(error) = self.get_key_value_from_url(&url, "error") {
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "Sign-in failed. You may close the tab.",
+                )?;
+                return Err(CliError::Error(format!("Google sign-in failed: {error}")));
             }
+
+            // Not the redirect (e.g. /favicon.ico): keep waiting.
+            let Ok(code) = self.get_key_value_from_url(&url, "code") else {
+                write_http_response(&mut stream, "404 Not Found", WAITING_MESSAGE)?;
+                continue;
+            };
+            let code = AuthorizationCode::new(code);
+            let state = CsrfToken::new(self.get_key_value_from_url(&url, "state")?);
+
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "Token has been retrieved. You may close the tab.",
+            )?;
+
+            return check_state(code, &state, &csrf_state);
         }
-        match code {
-            Some(code) => Ok(code),
-            None => Err(CliError::Error(String::from(
-                "No code has been retrieved. Aborting.",
-            ))),
-        }
+        unreachable!("TcpListener::incoming never ends")
     }
 
     async fn exchange_code_with_token(
@@ -293,8 +358,24 @@ impl<'a> IAuthorization for Authorization<'a> {
         {
             Ok(t) => t,
             Err(e) => {
-                error!("OAuth2: {}", e);
-                return Err(CliError::Error(e.to_string()));
+                // The Display text hides Google's reason; spell it out.
+                let message = match &e {
+                    RequestTokenError::ServerResponse(response) => format!(
+                        "token endpoint refused the code: {}{}",
+                        response.error(),
+                        response
+                            .error_description()
+                            .map(|description| format!(" ({description})"))
+                            .unwrap_or_default()
+                    ),
+                    RequestTokenError::Parse(error, body) => format!(
+                        "could not parse token response: {error}; body: {}",
+                        String::from_utf8_lossy(body)
+                    ),
+                    other => other.to_string(),
+                };
+                error!("OAuth2: {message}");
+                return Err(CliError::Error(message));
             }
         };
 
@@ -303,9 +384,17 @@ impl<'a> IAuthorization for Authorization<'a> {
             None => "",
         };
 
+        let expires_in = token.expires_in().map_or(0, |duration| duration.as_secs());
+        let scopes = match token.scopes() {
+            Some(scopes) => scopes.iter().map(|scope| scope.to_string()).collect(),
+            None => SCOPES.map(String::from).to_vec(), // omitted means "as requested"
+        };
+
         Ok(Token {
             access_token: token.access_token().secret().to_string(),
             refresh_token: refresh_token.to_string(),
+            expires_at: now_seconds()? + expires_in,
+            scopes,
         })
     }
 }

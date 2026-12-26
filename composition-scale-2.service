@@ -1,5 +1,5 @@
 [Unit]
-Description = Get Xiaomi Mi Composition Scale 2 weight and publish to fitbit
+Description = Get Xiaomi Mi Composition Scale 2 weight and publish to Fitbit / Google Health
 After = network.target
 StartLimitIntervalSec = 0
 

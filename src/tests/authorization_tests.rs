@@ -2,12 +2,12 @@
 mod tests {
     use crate::authorization::Authorization;
     use crate::authorization::IAuthorization;
-    use crate::authorization::TOKEN_FILE;
+    use crate::authorization::{has_required_scopes, SCOPES, TOKEN_FILE};
     use crate::cli_error::CliError;
+    use crate::data_types::token::Token;
     use crate::http_request_handler::MockIHttpRequestHandler;
     use crate::tests::utils::test_data::{
         test_config, test_response, test_stream, test_tcp_client_get_data, test_token,
-        test_token_as_string,
     };
     use crate::tests::utils::vector_logger::LOGGER;
     use crate::utils::MockIUtils;
@@ -157,7 +157,7 @@ mod tests {
         let logger_ref = LOGGER.clone();
 
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
 
         let utils = Utils::new();
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
@@ -289,10 +289,10 @@ mod tests {
             .as_secs()
             + 3600; // Set expiration time 1 hour in the future
 
-        let mock_token = test_token_as_string(valid_time);
+        let mock_token = String::from("mocked_access_token");
 
         let token_str = format!(
-            "{{\"access_token\":\"{mock_token}\", \"refresh_token\":\"mocked_refresh_token\"}}"
+            "{{\"access_token\":\"{mock_token}\", \"refresh_token\":\"mocked_refresh_token\", \"expires_at\":{valid_time}}}"
         );
 
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
@@ -329,10 +329,10 @@ mod tests {
             .as_secs()
             - 3600; // Set expiration time 1 hour in the past
 
-        let mock_token = test_token_as_string(valid_time);
+        let mock_token = String::from("mocked_access_token");
 
         let token_str = format!(
-            "{{\"access_token\":\"{mock_token}\", \"refresh_token\":\"mocked_refresh_token\"}}"
+            "{{\"access_token\":\"{mock_token}\", \"refresh_token\":\"mocked_refresh_token\", \"expires_at\":{valid_time}}}"
         );
 
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
@@ -382,14 +382,13 @@ mod tests {
             .expect_get_response_body()
             .times(1)
             .returning(move |_| {
-                Ok(
-                    serde_json::to_string(&test_token(Some(String::from(new_access_token))))
-                        .unwrap(),
-                )
+                Ok(format!(
+                    "{{\"access_token\":\"{new_access_token}\",\"expires_in\":3599,\"scope\":\"x\",\"token_type\":\"Bearer\"}}"
+                ))
             });
 
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
         let _ = fs::write(token_file_path.clone(), token_str);
 
@@ -402,12 +401,25 @@ mod tests {
         let sut = Authorization::new(&utils, &mock_http_handler, &client);
 
         let result = sut.refresh_access_token().await;
+        let saved_token = sut.read_auth_token();
 
         let _ = fs::remove_file(token_file_path);
         let _ = fs::remove_file(config_file_path);
 
         assert!(result.is_ok());
         assert_eq!(result.ok().unwrap(), new_access_token);
+
+        // Google omits the refresh token on refresh: the old one must be kept.
+        let saved_token = saved_token.unwrap();
+        assert_eq!(saved_token.access_token, new_access_token);
+        assert_eq!(saved_token.refresh_token, "mocked_refresh_token");
+        // Google reports the granted scopes on refresh: keep them for the sign-in check.
+        assert_eq!(saved_token.scopes, vec![String::from("x")]);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(saved_token.expires_at > now + 3500 && saved_token.expires_at <= now + 3599);
 
         let logs = logger_ref.get_logs();
 
@@ -446,7 +458,7 @@ mod tests {
         let logger_ref = LOGGER.clone();
 
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
 
         let utils = Utils::new();
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
@@ -484,7 +496,7 @@ mod tests {
         let error_message = "some error message";
 
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
 
         let mut mock_http_handler = MockIHttpRequestHandler::new();
         mock_http_handler
@@ -545,7 +557,7 @@ mod tests {
 
         let utils = Utils::new();
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
         let _ = fs::write(token_file_path.clone(), token_str);
 
@@ -595,7 +607,7 @@ mod tests {
 
         let utils = Utils::new();
         let token_str =
-            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\"}";
+            "{\"access_token\":\"mocked_access_token\",\"refresh_token\":\"mocked_refresh_token\",\"expires_at\":0}";
         let token_file_path = utils.get_current_project_directory().unwrap() + "/" + TOKEN_FILE;
         let _ = fs::write(token_file_path.clone(), token_str);
 
@@ -626,66 +638,66 @@ mod tests {
         assert_eq!(logs.len(), 0);
     }
 
-    #[test]
-    fn is_access_token_expired_expired_token() {
-        let expired_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            - 100; // Set expiration time 100 seconds in the past
-
-        let mock_token = test_token_as_string(expired_time);
-
+    fn is_access_token_expired_for(expires_at: u64) -> bool {
+        let token = Token {
+            access_token: String::from("some access token"),
+            refresh_token: String::from("some refresh token"),
+            expires_at,
+            scopes: vec![],
+        };
         let sut = Authorization {
             utils: &MockIUtils::new(),
             http_request_handler: &MockIHttpRequestHandler::new(),
             http_client: &reqwest::Client::new(),
         };
+        sut.is_access_token_expired(&token).unwrap()
+    }
 
-        let result = sut.is_access_token_expired(&mock_token);
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
 
-        assert!(result.is_ok());
-        assert!(result.unwrap());
+    #[test]
+    fn is_access_token_expired_expired_token() {
+        assert!(is_access_token_expired_for(now() - 100));
     }
 
     #[test]
     fn is_access_token_expired_valid_token() {
-        let valid_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            + 3600; // Set expiration time 1 hour in the future
-
-        let mock_token = test_token_as_string(valid_time);
-
-        let sut = Authorization {
-            utils: &MockIUtils::new(),
-            http_request_handler: &MockIHttpRequestHandler::new(),
-            http_client: &reqwest::Client::new(),
-        };
-
-        let result = sut.is_access_token_expired(&mock_token);
-
-        assert!(result.is_ok());
-        assert!(!result.unwrap());
+        assert!(!is_access_token_expired_for(now() + 3600));
     }
 
     #[test]
-    fn is_access_token_expired_malformed_token() {
-        let malformed_token = "invalid.token.structure".to_string();
+    fn is_access_token_expired_within_margin_counts_as_expired() {
+        // Refresh a little early rather than send a token that dies in flight.
+        assert!(is_access_token_expired_for(now() + 30));
+    }
 
-        let sut = Authorization {
-            utils: &MockIUtils::new(),
-            http_request_handler: &MockIHttpRequestHandler::new(),
-            http_client: &reqwest::Client::new(),
-        };
+    #[test]
+    fn is_access_token_expired_token_from_fitbit_version_is_expired() {
+        assert!(is_access_token_expired_for(0));
+    }
 
-        let result = sut.is_access_token_expired(&malformed_token);
+    #[test]
+    fn has_required_scopes_needs_exactly_these_scopes() {
+        let mut token = test_token(None);
+        assert!(!has_required_scopes(&token));
 
-        assert!(result.is_err());
-        assert_eq!(
-            result.err().unwrap().to_string(),
-            "JsonWebToken error: Invalid Input: base64 decode failure"
+        token.scopes = SCOPES[..2].iter().map(|scope| scope.to_string()).collect();
+        assert!(!has_required_scopes(&token), "profile scope is missing");
+
+        token.scopes = SCOPES.iter().map(|scope| scope.to_string()).collect();
+        assert!(has_required_scopes(&token));
+
+        token.scopes.push(String::from(
+            "https://www.googleapis.com/auth/user.gender.read",
+        ));
+        assert!(
+            !has_required_scopes(&token),
+            "Google Health refuses tokens with the People API scope"
         );
     }
 
@@ -814,26 +826,87 @@ mod tests {
         };
     }
 
+    const OK_MESSAGE: &str =
+        "HTTP/1.1 200 OK\r\ncontent-length: 48\r\n\r\nToken has been retrieved. You may close the tab.";
+
+    fn valid_redirect(code: &str, state: &str) -> String {
+        format!("GET /?code={code}&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    }
+
     #[test]
     #[serial]
-    fn get_code_from_tcp_listener_code_does_not_exist_returns_error() {
-        let csrf_state = CsrfToken::new(String::from("some state"));
+    fn get_code_from_tcp_listener_request_without_code_is_ignored() {
         let (tx, rx) = channel();
-
-        start_tcp_server_thread(tx, csrf_state);
-
+        start_tcp_server_thread(tx, CsrfToken::new(String::from("some_state")));
         sleep(Duration::from_millis(100));
 
-        let message = String::from("GET /path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let data = test_tcp_client_get_data(String::from(
+            "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ));
+        let waiting = "Waiting for the Google sign-in redirect.";
+        assert_eq!(
+            data,
+            format!(
+                "HTTP/1.1 404 Not Found\r\ncontent-length: {}\r\n\r\n{waiting}",
+                waiting.len()
+            )
+        );
 
-        let data = test_tcp_client_get_data(message);
-        assert_eq!(data, "");
+        let data = test_tcp_client_get_data(valid_redirect("mock_code", "some_state"));
+        assert_eq!(data, OK_MESSAGE);
+
+        match rx.recv() {
+            Ok(Ok(code)) => assert_eq!(code.secret(), "mock_code"),
+            other => panic!(
+                "Expected the code, got {:?}",
+                other.map(|r| r.map(|c| c.secret().clone()))
+            ),
+        };
+    }
+
+    #[test]
+    #[serial]
+    fn get_code_from_tcp_listener_empty_connection_is_ignored() {
+        let (tx, rx) = channel();
+        start_tcp_server_thread(tx, CsrfToken::new(String::from("some_state")));
+        sleep(Duration::from_millis(100));
+
+        // Connect and close without sending anything, like a port-forwarding probe.
+        drop(std::net::TcpStream::connect("127.0.0.1:8080").unwrap());
+        sleep(Duration::from_millis(200));
+
+        let data = test_tcp_client_get_data(valid_redirect("mock_code", "some_state"));
+        assert_eq!(data, OK_MESSAGE);
+
+        match rx.recv() {
+            Ok(Ok(code)) => assert_eq!(code.secret(), "mock_code"),
+            other => panic!(
+                "Expected the code, got {:?}",
+                other.map(|r| r.map(|c| c.secret().clone()))
+            ),
+        };
+    }
+
+    #[test]
+    #[serial]
+    fn get_code_from_tcp_listener_google_error_returns_error() {
+        let (tx, rx) = channel();
+        start_tcp_server_thread(tx, CsrfToken::new(String::from("some state")));
+        sleep(Duration::from_millis(100));
+
+        let data = test_tcp_client_get_data(String::from(
+            "GET /?error=access_denied&state=some%20state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ));
+        assert!(data.ends_with("Sign-in failed. You may close the tab."));
 
         match rx.recv() {
             Ok(Err(CliError::Error(message))) => {
-                assert_eq!(message, "Value for key code was not found")
+                assert_eq!(message, "Google sign-in failed: access_denied")
             }
-            _ => assert!(false, "Failed to receive the result"),
+            other => panic!(
+                "Expected an error, got {:?}",
+                other.map(|r| r.map(|c| c.secret().clone()))
+            ),
         };
     }
 

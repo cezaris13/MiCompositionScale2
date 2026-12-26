@@ -1,5 +1,6 @@
 {
     "mac_address": "",
     "client_id": "",
-    "client_secret": ""
+    "client_secret": "",
+    "gender": "MALE"
 }

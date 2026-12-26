@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::cli_error::CliError;
-    use crate::data_types::user::User;
+    use crate::data_types::user::UserData;
 
     use std::error::Error;
     use std::io;
@@ -17,8 +17,12 @@ mod tests {
             "Bluetooth error: Device not found"
         );
 
-        let json_error = serde_json::from_str::<User>("some random").err().unwrap();
-        let json_error1 = serde_json::from_str::<User>("some random").err().unwrap();
+        let json_error = serde_json::from_str::<UserData>("some random")
+            .err()
+            .unwrap();
+        let json_error1 = serde_json::from_str::<UserData>("some random")
+            .err()
+            .unwrap();
         assert_eq!(
             format!("{}", CliError::ParseError(json_error)),
             format!("Parse error: {json_error1}")
@@ -40,13 +44,6 @@ mod tests {
         assert_eq!(
             format!("{}", CliError::IOError(io_error)),
             format!("IO error in program: {io_error1}")
-        );
-
-        let jwt_error = jsonwebtokens::error::Error::InvalidSignature();
-        let jwt_error1 = jsonwebtokens::error::Error::InvalidSignature();
-        assert_eq!(
-            format!("{}", CliError::JsonWebTokenError(jwt_error)),
-            format!("JsonWebToken error: {jwt_error1}")
         );
 
         let io_error = io::Error::new(io::ErrorKind::Other, "IO test error");
@@ -71,8 +68,12 @@ mod tests {
 
     #[test]
     fn source() {
-        let json_error = serde_json::from_str::<User>("some random").err().unwrap();
-        let json_error1 = serde_json::from_str::<User>("some random").err().unwrap();
+        let json_error = serde_json::from_str::<UserData>("some random")
+            .err()
+            .unwrap();
+        let json_error1 = serde_json::from_str::<UserData>("some random")
+            .err()
+            .unwrap();
         let cli_error = CliError::ParseError(json_error);
         assert_eq!(
             cli_error.source().unwrap().to_string(),
@@ -111,15 +112,6 @@ mod tests {
             oauth_error.to_string()
         );
 
-        let jwt_error = jsonwebtokens::error::Error::InvalidSignature();
-        let jwt_error1 = jsonwebtokens::error::Error::InvalidSignature();
-
-        let cli_error = CliError::JsonWebTokenError(jwt_error);
-        assert_eq!(
-            cli_error.source().unwrap().to_string(),
-            jwt_error1.to_string()
-        );
-
         let io_error = io::Error::new(io::ErrorKind::Other, "IO test error");
         let opener_error = opener::OpenError::Io(io_error);
 
@@ -138,7 +130,9 @@ mod tests {
 
     #[test]
     fn from_error_macro() {
-        let json_error = serde_json::from_str::<User>("some random").err().unwrap();
+        let json_error = serde_json::from_str::<UserData>("some random")
+            .err()
+            .unwrap();
         let cli_error: CliError = json_error.into();
         match cli_error {
             CliError::ParseError(err) => {

@@ -14,7 +14,6 @@ pub enum CliError {
     BluetoothError(btleplug::Error),
     OAuthError(oauth2::url::ParseError),
     IOError(std::io::Error),
-    JsonWebTokenError(jsonwebtokens::error::Error),
     OpenerError(opener::OpenError),
     SystemTimeError(std::time::SystemTimeError),
 }
@@ -27,7 +26,6 @@ impl fmt::Display for CliError {
             Self::Error(err) => write!(f, "Error in program: {}", err),
             Self::OAuthError(err) => write!(f, "OAuth error in program: {}", err),
             Self::IOError(err) => write!(f, "IO error in program: {}", err),
-            Self::JsonWebTokenError(err) => write!(f, "JsonWebToken error: {}", err),
             Self::OpenerError(err) => write!(f, "Opener error: {}", err),
             Self::SystemTimeError(err) => write!(f, "SystemTimeError error: {}", err),
         }
@@ -41,7 +39,6 @@ impl error::Error for CliError {
             Self::BluetoothError(err) => Some(err),
             Self::OAuthError(err) => Some(err),
             Self::IOError(err) => Some(err),
-            Self::JsonWebTokenError(err) => Some(err),
             Self::OpenerError(err) => Some(err),
             Self::SystemTimeError(err) => Some(err),
             Self::Error(_) => None,
@@ -64,6 +61,5 @@ from_error!(btleplug::Error, CliError::BluetoothError);
 from_error!(String, CliError::Error);
 from_error!(oauth2::url::ParseError, CliError::OAuthError);
 from_error!(std::io::Error, CliError::IOError);
-from_error!(jsonwebtokens::error::Error, CliError::JsonWebTokenError);
 from_error!(opener::OpenError, CliError::OpenerError);
 from_error!(std::time::SystemTimeError, CliError::SystemTimeError);
